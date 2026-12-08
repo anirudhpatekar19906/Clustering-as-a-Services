@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
-from smoke_end_to_end import (
+from tests.integration.smoke_end_to_end import (
     Api,
     SmokeError,
     ROWS,

@@ -23,7 +23,7 @@ from urllib.request import Request, urlopen
 from uuid import UUID
 
 from security_regression import require, unique_user
-from smoke_end_to_end import Api, SmokeError
+from tests.integration.smoke_end_to_end import Api, SmokeError
 
 PROFILE_PATH = "/api/v1/profile/me"
 DEFAULT_COLOR = "#305BE8"
