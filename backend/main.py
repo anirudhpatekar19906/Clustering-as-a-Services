@@ -1,7 +1,8 @@
+
 """FastAPI entry point for the Clustering-as-a-Service backend.
 
 Provides health checks, middleware, authentication, and dataset uploads.
-Experiment and clustering-job routers will be added incrementally.
+Experiment and clustering-job routers are registered here.
 """
 
 import logging
@@ -13,14 +14,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.database import ping_database
+from backend.queue_config import create_redis_connection
 from backend.routers.auth import router as auth_router
 from backend.routers.datasets import router as dataset_router
 from backend.routers.experiments import router as experiment_router
-from configuration.settings import Settings, get_settings
-from backend.routers import experiment_plots
-from backend.routers import saved_results
-from backend.routers import profile
 from backend.routers import experiment_exports
+from backend.routers import experiment_plots
+from backend.routers import profile
+from backend.routers import saved_results
+from configuration.settings import Settings, get_settings
+
 
 logger = logging.getLogger("caas.api")
 
@@ -123,15 +126,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
         try:
-            from redis import Redis
-
-            with Redis.from_url(
-                config.redis_url,
-                socket_connect_timeout=2,
-                socket_timeout=2,
-            ) as client:
+            # Use the centralized Redis connection configuration.
+            # Pass config.redis_url explicitly to preserve create_app()
+            # dependency injection in isolated tests and deployments.
+            with create_redis_connection(config.redis_url) as client:
                 if client.ping():
                     checks["redis"] = "ok"
+
         except Exception as exc:
             logger.warning(
                 "Redis readiness check failed (%s)",

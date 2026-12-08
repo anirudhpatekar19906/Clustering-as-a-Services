@@ -1,8 +1,11 @@
 """Redis and RQ configuration for clustering jobs.
 
-The FastAPI process publishes jobs using a short Redis socket timeout. RQ
-workers use a separate client with a longer timeout because they wait for
-jobs via blocking Redis commands. This module does not enqueue or run jobs.
+The FastAPI process publishes jobs using a short Redis socket timeout.
+RQ workers use a separate client with a longer timeout because they wait
+for jobs via blocking Redis commands.
+
+Queue names and job timeouts are sourced from centralized application
+settings so API and worker processes use the same configuration.
 """
 
 from functools import lru_cache
@@ -13,14 +16,19 @@ from rq import Queue
 from configuration.settings import get_settings
 
 
-CLUSTERING_QUEUE_NAME = "clustering"
-CLUSTERING_JOB_TIMEOUT_SECONDS = 30 * 60
+# Preserve these module-level constants because other modules import them.
+# Both values now come from the validated centralized configuration.
+_settings = get_settings()
+
+CLUSTERING_QUEUE_NAME = _settings.queue_name
+CLUSTERING_JOB_TIMEOUT_SECONDS = _settings.job_timeout_seconds
 
 REDIS_CONNECT_TIMEOUT_SECONDS = 3
 REDIS_API_SOCKET_TIMEOUT_SECONDS = 5
 
-# RQ's default dequeue timeout is approximately 405 seconds. A worker's
-# socket timeout must exceed that duration so blocking dequeue is not cut off.
+# RQ's default dequeue timeout is approximately 405 seconds.
+# The worker socket timeout must exceed that duration so blocking
+# dequeue operations are not interrupted.
 REDIS_WORKER_SOCKET_TIMEOUT_SECONDS = 500
 
 
@@ -29,9 +37,9 @@ def create_redis_connection(
     *,
     for_worker: bool = False,
 ) -> Redis:
-    """Construct a Redis client without opening a network connection yet.
+    """Construct a Redis client without opening a network connection.
 
-    Use for_worker=True for an RQ Worker, not for ordinary API requests.
+    Use for_worker=True for an RQ Worker, not ordinary API requests.
     RQ requires binary Redis responses (decode_responses=False).
     """
     url = redis_url if redis_url is not None else get_settings().redis_url
@@ -62,12 +70,13 @@ def get_worker_redis_connection() -> Redis:
 
 
 def create_clustering_queue(connection: Redis | None = None) -> Queue:
-    """Construct the shared named queue used to submit clustering jobs.
+    """Construct the configured queue used to submit clustering jobs.
 
     The queue itself does not enqueue a task or start a worker.
     """
     redis_connection = (
-        connection if connection is not None
+        connection
+        if connection is not None
         else get_redis_connection()
     )
 
@@ -80,7 +89,7 @@ def create_clustering_queue(connection: Redis | None = None) -> Queue:
 
 @lru_cache(maxsize=1)
 def get_clustering_queue() -> Queue:
-    """Reuse the API's queue handle for future experiment submission."""
+    """Reuse the API's queue handle for experiment submission."""
     return create_clustering_queue()
 
 
