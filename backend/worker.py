@@ -1,3 +1,4 @@
+
 """Start the RQ worker for background clustering tasks.
 
 Usage:
@@ -22,7 +23,6 @@ from rq.timeouts import TimerDeathPenalty
 from backend.queue_config import (
     CLUSTERING_QUEUE_NAME,
     create_clustering_queue,
-    get_redis_connection,
     get_worker_redis_connection,
 )
 
@@ -37,8 +37,10 @@ class WindowsSimpleWorker(SimpleWorker):
 
 
 def create_worker() -> Worker:
-    """Build a worker listening to the clustering queue."""
+    """Build a worker listening to the configured clustering queue."""
 
+    # Reuse the same worker-specific Redis connection for both
+    # queue construction and worker execution.
     connection = get_worker_redis_connection()
 
     queue = create_clustering_queue(
@@ -61,32 +63,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Start the worker and process clustering jobs."""
 
     parser = argparse.ArgumentParser(
-        description=(
-            "Execute Clustering-as-a-Service background jobs."
-        )
+        description="Execute Clustering-as-a-Service background jobs."
     )
 
     parser.add_argument(
         "--burst",
         action="store_true",
-        help=(
-            "Process queued jobs and exit when the queue is empty."
-        ),
+        help="Process queued jobs and exit when the queue is empty.",
     )
 
     args = parser.parse_args(argv)
 
     logging.basicConfig(
         level=logging.INFO,
-        format=(
-            "%(asctime)s %(levelname)s "
-            "%(name)s: %(message)s"
-        ),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
     try:
-        # Check Redis using the short API connection timeout.
-        get_redis_connection().ping()
+        # Use the same long-timeout connection used by the worker.
+        connection = get_worker_redis_connection()
+        connection.ping()
 
         worker = create_worker()
 
