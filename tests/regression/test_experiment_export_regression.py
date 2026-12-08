@@ -120,14 +120,19 @@ def request_export(experiment_id, headers, destination=None):
             )
 
     except HTTPError as error:
-        error.close()
+        error_body = error.read().decode("utf-8", errors="replace")
+        print(f"\nServer error response ({error.code}): {error_body}\n")
 
-        return (
+        result = (
             error.code,
             error.headers,
             None,
             0,
         )
+
+        error.close()
+        return result
+
 
 
 def check(condition, message):
