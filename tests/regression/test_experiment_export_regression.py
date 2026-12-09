@@ -18,6 +18,9 @@ import hashlib
 import os
 import sys
 import tempfile
+import json
+from getpass import getpass
+from urllib.request import urlopen
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import (
@@ -67,6 +70,36 @@ class NoRedirect(HTTPRedirectHandler):
 
 opener = build_opener(NoRedirect)
 
+
+def login_and_get_token():
+    print("\nCaaS account login")
+    email = input("Enter your account email: ").strip()
+    password = getpass("Enter your account password: ")
+
+    payload = json.dumps({
+        "email": email,
+        "password": password,
+    }).encode("utf-8")
+
+    request = Request(
+        f"{BASE_URL}/api/v1/auth/login",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+
+    with urlopen(request, timeout=30) as response:
+        data = json.loads(response.read().decode("utf-8"))
+
+    token = data.get("access_token")
+
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("Login did not return a valid access token.")
+
+    return token
 
 def export_url(experiment_id):
     safe_id = quote(experiment_id, safe="")
@@ -276,6 +309,8 @@ def test_account_isolation():
 
 
 def main():
+    global OWNER_TOKEN
+    OWNER_TOKEN = login_and_get_token()
     if not EXPERIMENT_ID:
         print("ERROR: Set CAAS_EXPERIMENT_ID first.")
         sys.exit(2)
