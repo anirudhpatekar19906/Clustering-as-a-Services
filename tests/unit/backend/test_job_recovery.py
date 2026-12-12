@@ -1,4 +1,5 @@
 
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -324,3 +325,67 @@ def _raise_missing_job():
 
 def _raise_redis_error():
     raise RedisError("Redis unavailable")
+
+
+def test_cursor_advances_past_conflicts_to_later_jobs(db, monkeypatch):
+    _, _, _, first_job = create_queued_job(db)
+    _, _, _, second_job = create_queued_job(db)
+
+    # Guarantee deterministic ordering for this pagination test.
+    first_job.created_at = first_job.created_at - timedelta(seconds=10)
+    db.commit()
+    db.refresh(first_job)
+    db.refresh(second_job)
+
+    queue, captured = make_queue()
+
+    def conflicting_job(job_id, connection):
+        existing = SimpleNamespace(
+            id=job_id,
+            origin=job_recovery.CLUSTERING_QUEUE_NAME,
+            func_name="wrong.task",
+            meta={},
+            args=(),
+            get_status=lambda refresh: "queued",
+        )
+        return existing
+
+    monkeypatch.setattr(
+        job_recovery.Job,
+        "fetch",
+        conflicting_job,
+    )
+
+    first_summary = job_recovery.reconcile_queued_jobs(
+        db,
+        queue=queue,
+        batch_size=1,
+    )
+
+    assert first_summary.examined == 1
+    assert first_summary.conflicts == 1
+    assert first_summary.requeued == 0
+    assert first_summary.has_more is True
+    assert first_summary.next_cursor is not None
+    assert first_summary.next_cursor.job_id == first_job.id
+
+    # Continue after the conflict instead of selecting it repeatedly.
+    monkeypatch.setattr(
+        job_recovery.Job,
+        "fetch",
+        lambda *args, **kwargs: _raise_missing_job(),
+    )
+
+    second_summary = job_recovery.reconcile_queued_jobs(
+        db,
+        queue=queue,
+        batch_size=1,
+        after=first_summary.next_cursor,
+    )
+
+    assert second_summary.examined == 1
+    assert second_summary.requeued == 1
+    assert second_summary.conflicts == 0
+    assert second_summary.next_cursor is not None
+    assert second_summary.next_cursor.job_id == second_job.id
+    assert captured[0]["job_id"] == second_job.rq_job_id

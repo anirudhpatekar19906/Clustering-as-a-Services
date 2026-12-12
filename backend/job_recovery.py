@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from rq import Queue
 from rq.exceptions import NoSuchJobError
 from rq.job import Job
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from backend.models import ClusteringJob, Experiment, JobStatus
@@ -49,13 +51,23 @@ class RecoveryConflictError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class RecoveryCursor:
+    """Position immediately after a previously examined database record."""
+
+    created_at: datetime
+    job_id: UUID
+
+
+@dataclass(frozen=True)
 class RecoverySummary:
-    """Counts from one queued-job reconciliation pass."""
+    """Counts and pagination information from one reconciliation pass."""
 
     examined: int = 0
     requeued: int = 0
     already_present: int = 0
     conflicts: int = 0
+    next_cursor: RecoveryCursor | None = None
+    has_more: bool = False
 
 
 def _rq_status(job: Job) -> str:
@@ -127,8 +139,16 @@ def reconcile_queued_jobs(
     *,
     queue: Queue | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    after: RecoveryCursor | None = None,
 ) -> RecoverySummary:
     """Re-enqueue queued database jobs whose RQ job records are missing.
+
+    Pass the returned ``next_cursor`` as ``after`` to continue scanning
+    without repeatedly examining earlier conflicts.
+
+    When ``has_more`` is false, the caller has reached the end of the
+    current result set and should reset the cursor to None on the next
+    complete recovery cycle.
 
     The caller owns the SQLAlchemy transaction and must commit or roll back
     after this function returns.
@@ -156,6 +176,21 @@ def reconcile_queued_jobs(
             ClusteringJob.status == JobStatus.QUEUED,
             ClusteringJob.rq_job_id.is_not(None),
         )
+    )
+
+    if after is not None:
+        statement = statement.where(
+            or_(
+                ClusteringJob.created_at > after.created_at,
+                and_(
+                    ClusteringJob.created_at == after.created_at,
+                    ClusteringJob.id > after.job_id,
+                ),
+            )
+        )
+
+    statement = (
+        statement
         .order_by(ClusteringJob.created_at, ClusteringJob.id)
         .limit(batch_size)
         .with_for_update(
@@ -170,9 +205,14 @@ def reconcile_queued_jobs(
     requeued = 0
     already_present = 0
     conflicts = 0
+    next_cursor = after
 
     for clustering_job, experiment in rows:
         examined += 1
+        next_cursor = RecoveryCursor(
+            created_at=clustering_job.created_at,
+            job_id=clustering_job.id,
+        )
         rq_job_id = str(clustering_job.rq_job_id)
 
         try:
@@ -233,4 +273,6 @@ def reconcile_queued_jobs(
         requeued=requeued,
         already_present=already_present,
         conflicts=conflicts,
+        next_cursor=next_cursor,
+        has_more=(len(rows) == batch_size),
     )
