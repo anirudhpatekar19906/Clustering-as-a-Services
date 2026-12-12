@@ -2,7 +2,6 @@
 """Security and integrity tests for background clustering task helpers."""
 
 import hashlib
-from pathlib import Path
 from uuid import uuid4
 
 import pytest

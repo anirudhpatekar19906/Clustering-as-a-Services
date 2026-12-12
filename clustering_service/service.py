@@ -7,9 +7,10 @@ API/worker layers, not to the clustering engine.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from time import perf_counter
-from typing import Literal, Sequence
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -112,7 +113,7 @@ def run_clustering(
     if model.n_clusters < 2:
         raise ValueError("at least two clusters are required for an experiment")
     if not isinstance(config.include_silhouette, bool):
-        raise ValueError("include_silhouette must be a boolean")
+        raise TypeError("include_silhouette must be a boolean")
 
     start = perf_counter()
     preprocessor = NumericPreprocessor(

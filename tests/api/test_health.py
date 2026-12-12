@@ -1,10 +1,13 @@
+"""API liveness, readiness, middleware, and CORS tests."""
 
-"""API liveness and readiness endpoint tests."""
+import logging
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy.exc import SQLAlchemyError
 
-import backend.main as main
+from backend import main
 from configuration.settings import Settings
 
 
@@ -106,10 +109,10 @@ def test_readiness_returns_503_when_database_is_unavailable(
     client,
     monkeypatch,
 ):
-    """A database failure must make the service not ready."""
+    """A SQLAlchemy failure must make the service not ready."""
 
     def database_failure():
-        raise RuntimeError("Database unavailable")
+        raise SQLAlchemyError("Database unavailable")
 
     monkeypatch.setattr(
         main,
@@ -174,7 +177,7 @@ def test_readiness_returns_503_when_redis_connection_fails(
         main,
         "create_redis_connection",
         lambda redis_url: FakeRedis(
-            ping_error=ConnectionError("Redis unavailable")
+            ping_error=RedisConnectionError("Redis unavailable")
         ),
     )
 
@@ -186,3 +189,83 @@ def test_readiness_returns_503_when_redis_connection_fails(
         "database": "ok",
         "redis": "unavailable",
     }
+
+
+def test_unhandled_exception_returns_json_500_with_request_id(caplog):
+    """Unhandled endpoint exceptions should return a traceable JSON error."""
+    settings = Settings(_env_file=None)
+    application = main.create_app(settings)
+
+    def failing_endpoint():
+        raise RuntimeError("Internal test exception")
+
+    application.add_api_route(
+        "/test-error",
+        failing_endpoint,
+        methods=["GET"],
+    )
+
+    with (
+        caplog.at_level(logging.INFO, logger="caas.api"),
+        TestClient(application) as test_client,
+    ):
+        response = test_client.get("/test-error")
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Internal server error"
+
+    request_id = response.headers.get("X-Request-ID")
+    assert request_id
+    assert response.json()["request_id"] == request_id
+
+    assert "Internal test exception" in caplog.text
+    assert "GET /test-error -> 500" in caplog.text
+
+
+def test_cors_allows_configured_origin():
+    """Configured browser origins should pass CORS preflight checks."""
+    origin = "https://app.example.com"
+
+    settings = Settings(
+        _env_file=None,
+        cors_origins=origin,
+    )
+    application = main.create_app(settings)
+
+    with TestClient(application) as test_client:
+        response = test_client.options(
+            "/health",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-Request-ID",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers.get("Access-Control-Allow-Origin") == origin
+    assert "GET" in response.headers.get("Access-Control-Allow-Methods", "")
+    assert "X-Request-ID" in response.headers.get("Access-Control-Allow-Headers", "")
+
+
+def test_cors_rejects_unconfigured_origin():
+    """Unconfigured browser origins must not receive CORS permission."""
+    settings = Settings(
+        _env_file=None,
+        cors_origins="https://app.example.com",
+    )
+    application = main.create_app(settings)
+
+    with TestClient(application) as test_client:
+        response = test_client.options(
+            "/health",
+            headers={
+                "Origin": "https://untrusted.example.com",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.headers.get("Access-Control-Allow-Origin") != (
+        "https://untrusted.example.com"
+    )

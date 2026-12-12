@@ -13,6 +13,10 @@ class FakeRedis:
         self.ping_result = ping_result
         self.ping_error = ping_error
         self.ping_calls = 0
+        self.close_calls = 0
+
+    def close(self):
+        self.close_calls += 1
 
     def ping(self):
         self.ping_calls += 1
@@ -125,6 +129,7 @@ def test_main_checks_redis_and_starts_worker_in_burst_mode(monkeypatch):
     assert result == 0
     assert connection.ping_calls == 1
     assert captured["burst"] is True
+    assert connection.close_calls == 1
 
 
 def test_main_starts_worker_without_burst_mode(monkeypatch):
@@ -156,6 +161,7 @@ def test_main_starts_worker_without_burst_mode(monkeypatch):
 
     assert result == 0
     assert connection.ping_calls == 1
+    assert connection.close_calls == 1
     assert captured["burst"] is False
 
 
@@ -187,3 +193,56 @@ def test_main_returns_error_when_redis_is_unavailable(monkeypatch):
     result = worker_module.main([])
 
     assert result == 1
+
+
+
+def test_main_closes_connection_when_ping_fails(monkeypatch):
+    """Redis startup failures must still close the acquired connection."""
+    connection = FakeRedis(ping_error=RedisError("Redis unavailable"))
+
+    monkeypatch.setattr(
+        worker_module,
+        "get_worker_redis_connection",
+        lambda: connection,
+    )
+    monkeypatch.setattr(
+        worker_module.logging,
+        "basicConfig",
+        lambda **kwargs: None,
+    )
+
+    result = worker_module.main([])
+
+    assert result == 1
+    assert connection.ping_calls == 1
+    assert connection.close_calls == 1
+
+
+def test_main_closes_connection_after_keyboard_interrupt(monkeypatch):
+    """Interrupting the worker must release its Redis connection."""
+    connection = FakeRedis()
+
+    class FakeWorker:
+        def work(self, burst=False):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(
+        worker_module,
+        "get_worker_redis_connection",
+        lambda: connection,
+    )
+    monkeypatch.setattr(
+        worker_module,
+        "create_worker",
+        lambda: FakeWorker(),
+    )
+    monkeypatch.setattr(
+        worker_module.logging,
+        "basicConfig",
+        lambda **kwargs: None,
+    )
+
+    result = worker_module.main([])
+
+    assert result == 0
+    assert connection.close_calls == 1

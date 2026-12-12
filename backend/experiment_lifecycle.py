@@ -17,7 +17,6 @@ from backend.experiment_store import save_completed_result
 from backend.models import Experiment
 from backend.schemas.experiments import ExperimentCreateRequest
 
-
 MODEL_VERSION = "kmeans-v1"
 ALGORITHM = "custom_kmeans"
 
@@ -43,7 +42,8 @@ def _schema() -> tuple[dict[str, Any], str, str]:
         )
 
     if not isinstance(columns["algorithm_config"].type, JSON):
-        raise RuntimeError(
+        # This is an invalid internal ORM schema, not invalid caller input.
+        raise RuntimeError(  # noqa: TRY004
             "Experiment.algorithm_config must be a JSON column"
         )
 

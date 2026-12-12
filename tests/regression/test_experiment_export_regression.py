@@ -15,20 +15,19 @@ No external Python packages required.
 
 import csv
 import hashlib
+import json
 import os
 import sys
 import tempfile
-import json
 from getpass import getpass
-from urllib.request import urlopen
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import (
     HTTPRedirectHandler,
     Request,
     build_opener,
+    urlopen,
 )
-
 
 BASE_URL = os.getenv(
     "CAAS_BASE_URL",

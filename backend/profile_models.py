@@ -31,7 +31,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.models import Base, User
 
-
 # Optional, user-controlled gender values. No field is mandatory.
 # A self-description is stored only if the user voluntarily supplies one.
 PROFILE_GENDER_VALUES: tuple[str, ...] = (

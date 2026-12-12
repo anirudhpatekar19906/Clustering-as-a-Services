@@ -18,7 +18,14 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    ValidationInfo,
+    field_validator,
+)
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -26,7 +33,6 @@ from backend.database import get_db
 from backend.models import User
 from backend.profile_models import UserProfile
 from backend.routers.auth import get_current_user
-
 
 logger = logging.getLogger("caas.profile")
 

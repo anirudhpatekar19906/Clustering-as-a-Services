@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from redis.exceptions import RedisError
+from rq.exceptions import NoSuchJobError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -20,7 +21,6 @@ from backend.models import (
     JobStatus,
     User,
 )
-from rq.exceptions import NoSuchJobError
 from backend.schemas.experiments import ExperimentCreateRequest
 
 
@@ -817,7 +817,6 @@ def test_get_experiment_history_detail_returns_experiment_without_result(
     ):
         captured["experiment_id"] = experiment_id
         captured["include_labels"] = include_labels
-        return None
 
     monkeypatch.setattr(
         experiments_router,
@@ -930,7 +929,7 @@ def make_persisted_job(db, user, dataset, **overrides):
 
 def test_read_persisted_job_status_returns_queued_job(db):
     user, dataset = prepare_dataset(db)
-    experiment, job, rq_job_id = make_persisted_job(
+    experiment, _job, rq_job_id = make_persisted_job(
         db, user, dataset
     )
 
@@ -996,7 +995,6 @@ def test_read_persisted_job_status_loads_completed_result(
     def fake_load_result(session, experiment_id, include_labels):
         captured["experiment_id"] = experiment_id
         captured["include_labels"] = include_labels
-        return None
 
     monkeypatch.setattr(
         experiments_router,

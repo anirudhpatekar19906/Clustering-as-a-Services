@@ -15,7 +15,6 @@ from rq import Queue
 
 from configuration.settings import get_settings
 
-
 # Preserve these module-level constants because other modules import them.
 # Both values now come from the validated centralized configuration.
 _settings = get_settings()

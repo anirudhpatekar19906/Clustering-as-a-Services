@@ -24,7 +24,6 @@ from backend.models import Dataset, User
 from backend.routers.auth import get_current_user
 from configuration.settings import Settings, get_settings
 
-
 logger = logging.getLogger("caas.datasets")
 router = APIRouter(prefix="/datasets", tags=["Datasets"])
 

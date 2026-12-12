@@ -22,7 +22,6 @@ from urllib.parse import urlencode, urljoin
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
-
 ROWS = [
     (21, 31000), (22, 32000), (23, 33500), (24, 35000),
     (25, 36500), (26, 38000), (61, 88000), (62, 89500),

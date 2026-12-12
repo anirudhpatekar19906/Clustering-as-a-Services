@@ -18,7 +18,6 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-
 # Alembic revision identifiers
 revision: str = "0003"
 down_revision: str | None = "0002"

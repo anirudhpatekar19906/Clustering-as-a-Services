@@ -1,7 +1,7 @@
 
 """Unit tests for Redis and RQ queue configuration."""
 
-import backend.queue_config as queue_config
+from backend import queue_config
 from configuration.settings import get_settings
 
 

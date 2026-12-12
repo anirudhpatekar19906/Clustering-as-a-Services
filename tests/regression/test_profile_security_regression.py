@@ -22,8 +22,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
 
-from tests.regression.test_security_regression import require, unique_user
 from tests.integration.test_smoke_end_to_end import Api, SmokeError
+from tests.regression.test_security_regression import require, unique_user
 
 PROFILE_PATH = "/api/v1/profile/me"
 DEFAULT_COLOR = "#305BE8"

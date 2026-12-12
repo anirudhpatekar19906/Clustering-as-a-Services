@@ -4,7 +4,7 @@ No credentials or signing keys are hard-coded. Authentication endpoints will
 use these helpers after user validation and database checks are implemented.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import jwt
@@ -12,7 +12,6 @@ from pwdlib import PasswordHash
 from pwdlib.exceptions import UnknownHashError
 
 from configuration.settings import Settings, get_settings
-
 
 _password_hasher = PasswordHash.recommended()  # Argon2
 JWT_ISSUER = "caas-api"
@@ -44,7 +43,7 @@ def create_access_token(user_id: UUID, *, settings: Settings | None = None) -> s
     """Create a short-lived, signed JWT for an authenticated user."""
     config = settings if settings is not None else get_settings()
     signing_key = config.require_jwt_secret_key()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     claims = {
         "sub": str(user_id),
         "iat": now,

@@ -8,16 +8,16 @@ prevents guesses about the existing ClusteringJob's RQ identifier column.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum as SAEnum, Uuid, inspect, select
+from sqlalchemy import Enum as SAEnum
+from sqlalchemy import Uuid, inspect, select
 from sqlalchemy.orm import Session
 
 from backend.models import ClusteringJob, Experiment
-
 
 JobState = Literal["queued", "running", "completed", "failed", "cancelled"]
 
@@ -340,7 +340,7 @@ def transition_clustering_job(
         new_status,
     )
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     if (
         new_status == "running"

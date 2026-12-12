@@ -18,9 +18,10 @@ import csv
 import io
 import logging
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from tempfile import SpooledTemporaryFile
-from typing import BinaryIO, Iterator
+from typing import BinaryIO
 from uuid import UUID
 
 import pandas as pd
@@ -110,7 +111,8 @@ def _prepare_csv(
     Writing to a spooled temporary file avoids building one huge CSV string.
     The file is returned positioned at byte zero; the caller must close it.
     """
-    output: BinaryIO = SpooledTemporaryFile(
+    # Ownership transfers to _stream_file(), which closes it after streaming.
+    output: BinaryIO = SpooledTemporaryFile(  # noqa: SIM115
         max_size=SPOOL_MEMORY_BYTES,
         mode="w+b",
     )

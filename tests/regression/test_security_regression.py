@@ -24,9 +24,9 @@ from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4
 
 from tests.integration.test_smoke_end_to_end import (
+    ROWS,
     Api,
     SmokeError,
-    ROWS,
     _dataset_id,
     _login_body,
     _operation,

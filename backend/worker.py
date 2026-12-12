@@ -26,6 +26,7 @@ from backend.queue_config import (
     get_worker_redis_connection,
 )
 
+_clear_worker_connection_cache = get_worker_redis_connection.cache_clear
 
 logger = logging.getLogger("caas.worker")
 
@@ -59,6 +60,7 @@ def create_worker() -> Worker:
     )
 
 
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Start the worker and process clustering jobs."""
 
@@ -79,8 +81,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
 
+    connection = None
+
     try:
-        # Use the same long-timeout connection used by the worker.
         connection = get_worker_redis_connection()
         connection.ping()
 
@@ -103,8 +106,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except KeyboardInterrupt:
         logger.info("Worker interrupted")
 
+    finally:
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                logger.exception("Failed to close worker Redis connection")
+            finally:
+                _clear_worker_connection_cache()
+
     return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

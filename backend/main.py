@@ -1,4 +1,3 @@
-
 """FastAPI entry point for the Clustering-as-a-Service backend.
 
 Provides health checks, middleware, authentication, and dataset uploads.
@@ -12,18 +11,16 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from backend.database import ping_database
 from backend.queue_config import create_redis_connection
+from backend.routers import experiment_exports, experiment_plots, profile, saved_results
 from backend.routers.auth import router as auth_router
 from backend.routers.datasets import router as dataset_router
 from backend.routers.experiments import router as experiment_router
-from backend.routers import experiment_exports
-from backend.routers import experiment_plots
-from backend.routers import profile
-from backend.routers import saved_results
 from configuration.settings import Settings, get_settings
-
 
 logger = logging.getLogger("caas.api")
 
@@ -119,7 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             ping_database()
             checks["database"] = "ok"
-        except Exception as exc:
+        except SQLAlchemyError as exc:
             logger.warning(
                 "Database readiness check failed (%s)",
                 type(exc).__name__,
@@ -133,7 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if client.ping():
                     checks["redis"] = "ok"
 
-        except Exception as exc:
+        except RedisError as exc:
             logger.warning(
                 "Redis readiness check failed (%s)",
                 type(exc).__name__,

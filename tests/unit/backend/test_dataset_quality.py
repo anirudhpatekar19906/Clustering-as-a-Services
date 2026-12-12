@@ -198,8 +198,8 @@ def test_returns_default_recommendation_when_no_issues_are_detected():
     )
 
     assert result["recommendations"] == [
-        "No issues detected by these checks. "
-        "Review feature relevance before clustering."
+        (
+            "No issues detected by these checks. "
+            "Review feature relevance before clustering."
+        )
     ]
-
-

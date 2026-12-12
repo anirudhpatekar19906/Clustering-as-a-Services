@@ -7,7 +7,7 @@ storage; the database keeps metadata and storage keys instead.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
@@ -18,13 +18,15 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
-    Enum as SQLEnum,
     Float,
     ForeignKey,
     Integer,
     String,
     Text,
     Uuid,
+)
+from sqlalchemy import (
+    Enum as SQLEnum,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -33,7 +35,7 @@ from backend.database import Base
 
 def utc_now() -> datetime:
     """Return a timezone-aware UTC timestamp for new/updated ORM records."""
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class TimestampMixin:
@@ -165,7 +167,8 @@ from typing import Any as _Any
 from uuid import UUID as _UUID
 
 import sqlalchemy as _sa
-from sqlalchemy.orm import Mapped as _Mapped, mapped_column as _mapped_column
+from sqlalchemy.orm import Mapped as _Mapped
+from sqlalchemy.orm import mapped_column as _mapped_column
 
 
 class ExperimentResult(Base):
