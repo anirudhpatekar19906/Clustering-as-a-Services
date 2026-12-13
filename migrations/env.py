@@ -1,3 +1,4 @@
+
 """Alembic migration environment for the Clustering-as-a-Service database.
 
 Reads CAAS_DATABASE_URL through the existing application settings and registers
@@ -9,7 +10,8 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.engine import Connection
 
-import backend.models  # noqa: F401 - registers tables with Base.metadata
+import backend.models  # noqa: F401 - registers core tables with Base.metadata
+import backend.profile_models  # noqa: F401 - registers user_profiles with Base.metadata
 from backend.database import Base, create_database_engine
 from configuration.settings import get_settings
 

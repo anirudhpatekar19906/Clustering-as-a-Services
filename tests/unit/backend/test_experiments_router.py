@@ -171,6 +171,36 @@ def test_check_experiment_metadata_accepts_valid_request(db):
     )
 
 
+def test_check_experiment_metadata_accepts_categorical_features(db):
+    dataset = make_dataset(db)
+
+    experiments_router.check_experiment_metadata(
+        make_request(
+            features=["feature_a", "feature_b"],
+            categorical_features=["feature_b"],
+        ),
+        dataset,
+    )
+
+
+def test_check_experiment_metadata_rejects_unknown_categorical_features(db):
+    dataset = make_dataset(db)
+
+    with pytest.raises(HTTPException) as error:
+        experiments_router.check_experiment_metadata(
+            make_request(
+                features=None,
+                categorical_features=["unknown"],
+            ),
+            dataset,
+        )
+
+    assert error.value.status_code == 422
+    assert error.value.detail == {
+        "unknown_features": ["unknown"]
+    }
+
+
 @pytest.mark.parametrize("row_count", [None, 0, 1])
 def test_check_experiment_metadata_rejects_too_few_rows(
     db, row_count

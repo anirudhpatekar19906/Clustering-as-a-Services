@@ -143,6 +143,7 @@ def get_owned_dataset(db: Session, dataset_id: UUID, user_id: UUID) -> Dataset:
     return dataset
 
 
+
 def check_experiment_metadata(
     request: ExperimentCreateRequest,
     dataset: Dataset,
@@ -153,6 +154,7 @@ def check_experiment_metadata(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Dataset must contain at least two data rows",
         )
+
     if request.n_clusters > dataset.row_count:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -165,13 +167,25 @@ def check_experiment_metadata(
             status_code=status.HTTP_409_CONFLICT,
             detail="Dataset column metadata is unavailable",
         )
-    if request.features is not None:
-        unknown = [name for name in request.features if name not in available]
-        if unknown:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={"unknown_features": unknown},
-            )
+
+    # Validate both numeric and categorical feature names.
+    requested_features = list(request.features or [])
+    requested_features.extend(request.categorical_features or [])
+
+    # Preserve order while avoiding duplicate checks.
+    requested_features = list(dict.fromkeys(requested_features))
+
+    unknown = [
+        name for name in requested_features
+        if name not in available
+    ]
+
+    if unknown:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"unknown_features": unknown},
+        )
+
 
 
 @router.post(

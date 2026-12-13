@@ -317,17 +317,13 @@ function validate(value: unknown): RequestValidation {
     Array.isArray(body.features) &&
     Array.isArray(body.categorical_features)
   ) {
-    const selected = new Set(
-      (body.features as string[]).map(
-        (name) => name.toLocaleLowerCase(),
-      ),
-    );
+    // Exact matching is intentional: the backend and submission
+    // route enforce case-sensitive feature-name membership.
+    const selected = new Set(body.features as string[]);
 
     const excluded = (
       body.categorical_features as string[]
-    ).filter(
-      (name) => !selected.has(name.toLocaleLowerCase()),
-    );
+    ).filter((name) => !selected.has(name));
 
     if (excluded.length > 0) {
       return {
