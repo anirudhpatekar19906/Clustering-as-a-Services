@@ -600,10 +600,7 @@ function PlotCanvas({ plot }: { plot: Plot }) {
     };
   }, [plot, chartWidth, chartHeight]);
 
-  useEffect(() => {
-    setActive(null);
-  }, [plot]);
-
+  
   const selected =
     plot.points.find((point) => point.row_index === active) ?? null;
 
@@ -814,95 +811,77 @@ function ScatterPlot({
 
   const [version, setVersion] = useState(0);
 
-  const [state, setState] = useState<PlotScreen>({
-    kind: "loading",
-  });
+  const [state, setState] = useState<{
+    key: string;
+    screen: PlotScreen;
+  } | null>(null);
 
   /**
-   * File 83 — Cache verified plot coordinates.
-   *
-   * Reversing X and Y does not require a new API request.
-   * The same original CSV rows can be transposed locally.
-   *
-   * The cache belongs only to this experiment and dataset.
+   * Cache verified coordinates by experiment, dataset, and feature pair.
+   * A reversed pair is derived locally without another API request.
    */
-  const plotCache = useMemo(
-    () => new Map<string, Plot>(),
-    [experimentId, datasetId],
-  );
+  const [plotCache, setPlotCache] = useState<Map<string, Plot>>(() => new Map());
+
+  const requestKey = JSON.stringify([
+    experimentId,
+    datasetId,
+    xFeature,
+    yFeature,
+  ]);
+
+  const reverseKey = JSON.stringify([
+    experimentId,
+    datasetId,
+    yFeature,
+    xFeature,
+  ]);
+
+  const exactPlot = plotCache.get(requestKey);
+  const reversePlot = plotCache.get(reverseKey);
+
+  const cachedPlot: Plot | null = exactPlot
+    ? exactPlot
+    : reversePlot
+      ? {
+          ...reversePlot,
+          x_feature: xFeature,
+          y_feature: yFeature,
+          points: reversePlot.points.map((point) => ({
+            row_index: point.row_index,
+            x: point.y,
+            y: point.x,
+            cluster: point.cluster,
+          })),
+        }
+      : null;
+
+  const displayState: PlotScreen = cachedPlot
+    ? {
+        kind: "ready",
+        plot: cachedPlot,
+      }
+    : state?.key === requestKey
+      ? state.screen
+      : {
+          kind: "loading",
+        };
 
   useEffect(() => {
     if (!xFeature || !yFeature || xFeature === yFeature) {
       return;
     }
 
-    const key = JSON.stringify([xFeature, yFeature]);
-
-    // 1. Use the exact same feature pair if already loaded.
-    const exact = plotCache.get(key);
-
-    if (exact) {
-      setState({
-        kind: "ready",
-        plot: exact,
-      });
-
+    // A cached exact or reversed pair is rendered directly.
+    if (
+      plotCache.has(requestKey) ||
+      plotCache.has(reverseKey)
+    ) {
       return;
     }
 
-    // 2. Check whether the reverse feature pair exists.
-    const reverse = plotCache.get(JSON.stringify([yFeature, xFeature]));
-
-    if (reverse) {
-      /**
-       * This is the main smoothness fix.
-       *
-       * We already have the verified row coordinates.
-       * Swapping x and y locally preserves:
-       *
-       * - Original CSV row indices
-       * - Exact numeric values
-       * - Saved cluster assignments
-       * - Sampling information
-       *
-       * No network request.
-       * No loading placeholder.
-       */
-      const swapped: Plot = {
-        ...reverse,
-
-        x_feature: xFeature,
-        y_feature: yFeature,
-
-        points: reverse.points.map((point) => ({
-          row_index: point.row_index,
-          x: point.y,
-          y: point.x,
-          cluster: point.cluster,
-        })),
-      };
-
-      plotCache.set(key, swapped);
-
-      setState({
-        kind: "ready",
-        plot: swapped,
-      });
-
-      return;
-    }
-
-    /**
-     * 3. A genuinely different feature pair
-     * still requires the authenticated API.
-     */
     const controller = new AbortController();
 
     async function load() {
-      setState({
-        kind: "loading",
-      });
-
       try {
         const query = new URLSearchParams({
           x_feature: xFeature,
@@ -922,7 +901,6 @@ function ScatterPlot({
 
         if (response.status === 401 || response.status === 403) {
           router.replace("/login?session=expired");
-
           return;
         }
 
@@ -948,31 +926,43 @@ function ScatterPlot({
         }
 
         if (!controller.signal.aborted) {
-          // Bound memory usage for experiments with many features.
-          if (plotCache.size >= 12) {
-            const oldest = plotCache.keys().next().value;
+          // Update the cache immutably so React can render cached pairs
+          // without reading a ref during render.
+          setPlotCache((current) => {
+            const next = new Map(current);
 
-            if (oldest !== undefined) {
-              plotCache.delete(oldest);
+            // Bound memory usage for experiments with many feature pairs.
+            if (next.size >= 12 && !next.has(requestKey)) {
+              const oldest = next.keys().next().value;
+
+              if (oldest !== undefined) {
+                next.delete(oldest);
+              }
             }
-          }
 
-          plotCache.set(key, plot);
+            next.set(requestKey, plot);
+            return next;
+          });
 
           setState({
-            kind: "ready",
-            plot,
+            key: requestKey,
+            screen: {
+              kind: "ready",
+              plot,
+            },
           });
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           setState({
-            kind: "error",
-
-            message:
-              error instanceof Error
-                ? error.message
-                : "Scatter coordinates unavailable.",
+            key: requestKey,
+            screen: {
+              kind: "error",
+              message:
+                error instanceof Error
+                  ? error.message
+                  : "Scatter coordinates unavailable.",
+            },
           });
         }
       }
@@ -982,6 +972,9 @@ function ScatterPlot({
 
     return () => controller.abort();
   }, [
+    requestKey,
+    reverseKey,
+    plotCache,
     experimentId,
     datasetId,
     result,
@@ -989,7 +982,6 @@ function ScatterPlot({
     yFeature,
     version,
     router,
-    plotCache,
   ]);
 
   function changeX(next: string) {
@@ -1076,26 +1068,32 @@ function ScatterPlot({
             A 2D scatter plot requires at least two numeric features used in
             this experiment.
           </p>
-        ) : state.kind === "loading" ? (
+        ) : displayState.kind === "loading" ? (
           <div
             role="status"
             className="flex h-[310px] items-center justify-center rounded-xl bg-[#F8FAFD] text-[13px] text-[#6C7D94]"
           >
             Loading verified CSV coordinates…
           </div>
-        ) : state.kind === "error" ? (
+        ) : displayState.kind === "error" ? (
           <div
             role="alert"
             className="rounded-xl border border-[#F0CDD0] bg-[#FFF7F7] p-5 text-[13px] text-[#9A3A48]"
           >
             <p className="font-semibold">Scatter plot unavailable</p>
 
-            <p className="mt-2 leading-6">{state.message}</p>
+            <p className="mt-2 leading-6">{displayState.message}</p>
 
             <button
               type="button"
               className="caas-button caas-button-secondary mt-4"
-              onClick={() => setVersion((value) => value + 1)}
+              onClick={() => {
+                setState({
+                  key: requestKey,
+                  screen: { kind: "loading" },
+                });
+                setVersion((value) => value + 1);
+              }}
             >
               Retry plot data
             </button>
@@ -1105,28 +1103,28 @@ function ScatterPlot({
             <div className="mb-4 flex flex-wrap gap-x-5 gap-y-2 text-[12px] text-[#5F7189]">
               <span>
                 <b className="text-[#223650]">
-                  {format(state.plot.returned_points, 0)}
+                  {format(displayState.plot.returned_points, 0)}
                 </b>{" "}
                 plotted
               </span>
 
               <span>
                 <b className="text-[#223650]">
-                  {format(state.plot.eligible_rows, 0)}
+                  {format(displayState.plot.eligible_rows, 0)}
                 </b>{" "}
                 eligible rows
               </span>
 
               <span>
                 <b className="text-[#223650]">
-                  {state.plot.omitted_invalid_rows}
+                  {displayState.plot.omitted_invalid_rows}
                 </b>{" "}
                 excluded
               </span>
 
-              {state.plot.sampled && (
+              {displayState.plot.sampled && (
                 <span className="font-semibold text-[#9A6A2D]">
-                  Sampled from {format(state.plot.eligible_rows, 0)} eligible
+                  Sampled from {format(displayState.plot.eligible_rows, 0)} eligible
                   rows
                 </span>
               )}
@@ -1134,7 +1132,10 @@ function ScatterPlot({
 
             {/* Smooth animation of existing SVG points. */}
             <div className="[&_svg_circle]:transition-[cx,cy] [&_svg_circle]:duration-300 [&_svg_circle]:ease-in-out motion-reduce:[&_svg_circle]:transition-none">
-              <PlotCanvas plot={state.plot} />
+              <PlotCanvas
+                key={`${displayState.plot.x_feature}:${displayState.plot.y_feature}`}
+                plot={displayState.plot}
+              />
             </div>
 
             <div
@@ -1143,7 +1144,7 @@ function ScatterPlot({
             >
               {Array.from(
                 {
-                  length: state.plot.n_clusters,
+                  length: displayState.plot.n_clusters,
                 },
                 (_, index) => (
                   <span

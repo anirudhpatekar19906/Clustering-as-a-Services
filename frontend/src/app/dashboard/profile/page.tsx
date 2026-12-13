@@ -766,7 +766,7 @@ export default function ProfilePage() {
                   </h2>
 
                   <p className="mt-1 text-[12px] text-[#75849A]">
-                    How you'd like to be known in CaaS.
+                    How you&apos;d like to be known in CaaS.
                   </p>
                 </div>
 
@@ -1097,7 +1097,7 @@ export default function ProfilePage() {
                   </div>
 
                   <p className="mt-3 text-[11px] leading-5 text-[#8390A5]">
-                    Profile photos aren't supported yet.
+                    Profile photos aren&apos;t supported yet.
                     Your avatar uses initials and your
                     selected color.
                   </p>

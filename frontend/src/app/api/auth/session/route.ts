@@ -1,23 +1,17 @@
-/**
- * File 53 — CaaS authenticated session verification.
- *
- * GET /api/auth/session
- *
- * The browser sends the HttpOnly cookie automatically. This server-side route
- * verifies its JWT with FastAPI's /auth/me endpoint, and exposes only the
- * current user's safe public fields. The token itself never enters JSON.
- *
- * Do not add `export const runtime = "nodejs"`: our Next.js 16 project has
- * Cache Components enabled, which does not accept that route configuration.
- */
 
 import { NextRequest, NextResponse } from "next/server";
 
 const COOKIE_NAME = "caas_access_token";
 const DEV_API_URL = "http://127.0.0.1:8000";
+const MAX_RESPONSE_BYTES = 16 * 1024;
+const REQUEST_TIMEOUT_MS = 10_000;
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const RESPONSE_HEADERS = {
   "Cache-Control": "private, no-store, max-age=0",
+  Pragma: "no-cache",
   Vary: "Cookie",
   "X-Content-Type-Options": "nosniff",
 };
@@ -29,6 +23,19 @@ function jsonResponse(body: object, status: number) {
   });
 }
 
+function clearSessionCookie(response: NextResponse) {
+  response.cookies.set({
+    name: COOKIE_NAME,
+    value: "",
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: 0,
+    expires: new Date(0),
+  });
+}
+
 function notAuthenticated(clearCookie = false) {
   const response = jsonResponse(
     { authenticated: false, user: null },
@@ -36,41 +43,129 @@ function notAuthenticated(clearCookie = false) {
   );
 
   if (clearCookie) {
-    response.cookies.set({
-      name: COOKIE_NAME,
-      value: "",
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 0,
-    });
+    clearSessionCookie(response);
   }
 
   return response;
 }
 
 function getBackendUrl(): string | null {
-  const baseUrl =
+  const configured =
     process.env.CAAS_API_BASE_URL ||
     (process.env.NODE_ENV === "development" ? DEV_API_URL : "");
 
-  if (!baseUrl) return null;
+  if (!configured) {
+    return null;
+  }
 
   try {
-    const parsed = new URL(baseUrl);
+    const base = new URL(configured);
 
     if (
-      parsed.protocol !== "http:" &&
-      parsed.protocol !== "https:"
+      !["http:", "https:"].includes(base.protocol) ||
+      base.username ||
+      base.password ||
+      base.search ||
+      base.hash
     ) {
       return null;
     }
 
-    return new URL("/api/v1/auth/me", parsed).toString();
+    return new URL("/api/v1/auth/me", base).toString();
   } catch {
     return null;
   }
+}
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const contentLength = response.headers.get("content-length");
+
+  if (contentLength !== null) {
+    if (!/^\d+$/.test(contentLength)) {
+      throw new Error("Invalid upstream content length.");
+    }
+
+    const declaredLength = Number(contentLength);
+
+    if (
+      !Number.isSafeInteger(declaredLength) ||
+      declaredLength > MAX_RESPONSE_BYTES
+    ) {
+      throw new Error("Upstream response exceeds the allowed size.");
+    }
+  }
+
+  if (!response.body) {
+    throw new Error("Missing upstream response body.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) {
+        break;
+      }
+
+      totalLength += value.byteLength;
+
+      if (totalLength > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new Error("Upstream response exceeds the allowed size.");
+      }
+
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(totalLength);
+  let offset = 0;
+
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  const text = decoder.decode(combined);
+
+  return JSON.parse(text);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
+
+function validUser(
+  value: unknown,
+): value is {
+  id: string;
+  email: string;
+  is_active: boolean;
+} {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.id === "string" &&
+    UUID_PATTERN.test(value.id) &&
+    typeof value.email === "string" &&
+    value.email.length >= 3 &&
+    value.email.length <= 320 &&
+    value.email.includes("@") &&
+    typeof value.is_active === "boolean"
+  );
 }
 
 export async function GET(request: NextRequest) {
@@ -80,7 +175,6 @@ export async function GET(request: NextRequest) {
     return notAuthenticated();
   }
 
-  // Reject obviously invalid or unexpectedly large cookie values.
   if (
     token.length < 16 ||
     token.length > 8192 ||
@@ -112,10 +206,9 @@ export async function GET(request: NextRequest) {
       },
       cache: "no-store",
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch {
-    // Backend downtime is not the same as an invalid login.
     return jsonResponse(
       {
         authenticated: false,
@@ -126,7 +219,6 @@ export async function GET(request: NextRequest) {
   }
 
   if (upstream.status === 401 || upstream.status === 403) {
-    // Expired token, revoked session, or denied account.
     return notAuthenticated(true);
   }
 
@@ -136,14 +228,14 @@ export async function GET(request: NextRequest) {
         authenticated: false,
         message: "Could not verify the session.",
       },
-      503,
+      upstream.status === 429 ? 429 : 503,
     );
   }
 
   let profile: unknown;
 
   try {
-    profile = await upstream.json();
+    profile = await readBoundedJson(upstream);
   } catch {
     return jsonResponse(
       {
@@ -154,11 +246,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  if (
-    typeof profile !== "object" ||
-    profile === null ||
-    Array.isArray(profile)
-  ) {
+  if (!validUser(profile)) {
     return jsonResponse(
       {
         authenticated: false,
@@ -168,35 +256,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const user = profile as Record<string, unknown>;
-
-  if (
-    typeof user.id !== "string" ||
-    typeof user.email !== "string"
-  ) {
-    return jsonResponse(
-      {
-        authenticated: false,
-        message: "Invalid session service response.",
-      },
-      502,
-    );
-  }
-
-  if (user.is_active === false) {
+  if (!profile.is_active) {
     return notAuthenticated(true);
   }
 
-  // Return only approved fields, never JWTs or password hashes.
   return jsonResponse(
     {
       authenticated: true,
       user: {
-        id: user.id,
-        email: user.email,
-        ...(typeof user.is_active === "boolean"
-          ? { is_active: user.is_active }
-          : {}),
+        id: profile.id,
+        email: profile.email,
+        is_active: profile.is_active,
       },
     },
     200,

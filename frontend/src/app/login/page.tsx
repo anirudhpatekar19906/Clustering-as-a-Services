@@ -11,7 +11,7 @@
  * A direct dashboard link remains as a fallback.
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, useSyncExternalStore, type FormEvent } from "react";
 import Link from "next/link";
 
 type LoginResponse = {
@@ -130,19 +130,11 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [signedIn, setSignedIn] = useState(false);
-  const [justRegistered, setJustRegistered] = useState(false);
-
-  // Read the registration redirect after hydration.
-  // This avoids depending on browser URL data during prerendering.
-  useEffect(() => {
-    const params = new URLSearchParams(
-      window.location.search
-    );
-
-    setJustRegistered(
-      params.get("registered") === "1"
-    );
-  }, []);
+  const justRegistered = useSyncExternalStore(
+    () => () => {},
+    () => new URLSearchParams(window.location.search).get("registered") === "1",
+    () => false,
+  );
 
   async function handleSubmit(
     event: FormEvent<HTMLFormElement>
