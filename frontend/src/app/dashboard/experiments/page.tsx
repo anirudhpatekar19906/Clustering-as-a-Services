@@ -1,22 +1,25 @@
+
 "use client";
 
 /**
- * File 71 — K-Means configuration with direct job-tracking navigation.
+ * File 71 — K-Means experiment configuration.
  *
- * GET  /api/auth/session             → verify current user
- * GET  /api/datasets                 → owner-scoped dataset metadata
- * POST /api/experiments/preflight    → metadata-only validation (no job)
- * POST /api/experiments              → create real experiment + RQ job
- * /dashboard/experiments/jobs/{jobId} → track accepted jobs (File 70)
+ * Supports numeric and categorical features, data cleaning,
+ * preprocessing, K-Means configuration, preflight validation,
+ * and safe background-job submission.
  *
- * Authentication and ownership are enforced by the API routes and FastAPI;
- * this client-side session check provides a friendly navigation experience.
- * No JWT is exposed to browser JavaScript.
+ * Authentication remains in HttpOnly cookies. The browser never
+ * receives the JWT.
  */
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import WorkspaceShell from "@/components/workspace-shell";
 
 type LoadState = "loading" | "ready" | "error";
@@ -24,6 +27,13 @@ type SelectionMode = "automatic" | "explicit";
 type Scaling = "standardize" | "minmax" | "none";
 type MissingValues = "median" | "mean" | "zero" | "error";
 type Initialization = "kmeans++" | "random";
+type CategoricalMissing =
+  | "error"
+  | "most_frequent"
+  | "constant";
+type DuplicateRows = "keep" | "error";
+type OutlierMethod = "none" | "clip" | "error";
+type ConstantFeatures = "keep" | "drop" | "error";
 
 type Dataset = {
   id: string;
@@ -34,20 +44,6 @@ type Dataset = {
   file_size_bytes: number | null;
 };
 
-type ExperimentRequest = {
-  dataset_id: string;
-  n_clusters: number;
-  features: string[] | null;
-  scaling: Scaling;
-  missing_values: MissingValues;
-  init: Initialization;
-  max_iter: number;
-  tolerance: number;
-  n_init: number;
-  random_state: number;
-  include_silhouette: boolean;
-  silhouette_sample_size: number;
-};
 
 type Validation = {
   key: string;
@@ -100,7 +96,6 @@ function integerField(
 
 function fileSize(bytes: number | null): string {
   if (bytes === null) return "Not available";
-
   if (bytes < 1024) return `${bytes} B`;
 
   if (bytes < 1024 * 1024) {
@@ -276,6 +271,9 @@ export default function ExperimentsPage() {
   const [features, setFeatures] =
     useState<string[]>([]);
 
+  const [categoricalFeatures, setCategoricalFeatures] =
+    useState<string[]>([]);
+
   const [clustersInput, setClustersInput] =
     useState("2");
 
@@ -284,6 +282,24 @@ export default function ExperimentsPage() {
 
   const [missingValues, setMissingValues] =
     useState<MissingValues>("median");
+
+  const [categoricalMissing, setCategoricalMissing] =
+    useState<CategoricalMissing>("most_frequent");
+
+  const [categoricalMissingToken, setCategoricalMissingToken] =
+    useState("__MISSING__");
+
+  const [duplicateRows, setDuplicateRows] =
+    useState<DuplicateRows>("keep");
+
+  const [outliers, setOutliers] =
+    useState<OutlierMethod>("none");
+
+  const [outlierFactorInput, setOutlierFactorInput] =
+    useState("1.5");
+
+  const [constantFeatures, setConstantFeatures] =
+    useState<ConstantFeatures>("keep");
 
   const [init, setInit] =
     useState<Initialization>("kmeans++");
@@ -323,8 +339,7 @@ export default function ExperimentsPage() {
   const [unconfirmed, setUnconfirmed] =
     useState<Unconfirmed | null>(null);
 
-  // Both APIs enforce auth. This initial check provides
-  // the login navigation experience.
+  // Authentication and owner-scoped dataset loading.
   useEffect(() => {
     const controller = new AbortController();
 
@@ -427,190 +442,242 @@ export default function ExperimentsPage() {
     dataset?.row_count ?? 50
   );
 
-  /*
-   * A preflight pass only permits submission of the
-   * exact configuration that was validated.
-   */
-  const configuration = useMemo(
-    (): {
-      body: ExperimentRequest | null;
-      error: string;
-    } => {
-      if (!dataset) {
-        return {
-          body: null,
-          error: "Choose a dataset.",
-        };
-      }
+  const availableColumns = dataset?.column_names ?? [];
 
-      if (
-        dataset.row_count !== null &&
-        dataset.row_count < 2
-      ) {
-        return {
-          body: null,
-          error:
-            "This dataset needs at least two data rows.",
-        };
-      }
-
-      const clusters = integerField(
-        clustersInput,
-        2,
-        maximumClusters
-      );
-
-      if (clusters === null) {
-        return {
-          body: null,
-          error:
-            `Choose 2–${maximumClusters} clusters for this dataset.`,
-        };
-      }
-
-      if (selectionMode === "explicit") {
-        if (features.length === 0) {
-          return {
-            body: null,
-            error:
-              "Select at least one feature column.",
-          };
-        }
-
-        if (
-          features.some(
-            (name) =>
-              !dataset.column_names.includes(name)
-          )
-        ) {
-          return {
-            body: null,
-            error:
-              "Selected columns no longer match this dataset.",
-          };
-        }
-      }
-
-      const maxIter = integerField(
-        maxIterations,
-        1,
-        1000
-      );
-
-      const nInit = integerField(
-        initializations,
-        1,
-        20
-      );
-
-      const seed = integerField(
-        randomSeed,
-        0,
-        4294967295
-      );
-
-      const sampleSize = integerField(
-        sampleSizeInput,
-        2,
-        1500
-      );
-
-      const tolerance =
-        Number(toleranceInput);
-
-      if (maxIter === null) {
-        return {
-          body: null,
-          error:
-            "Maximum iterations must be between 1 and 1000.",
-        };
-      }
-
-      if (nInit === null) {
-        return {
-          body: null,
-          error:
-            "Initializations must be between 1 and 20.",
-        };
-      }
-
-      if (seed === null) {
-        return {
-          body: null,
-          error:
-            "Random seed must be an integer between 0 and 4294967295.",
-        };
-      }
-
-      if (
-        toleranceInput.trim() === "" ||
-        !Number.isFinite(tolerance) ||
-        tolerance < 0
-      ) {
-        return {
-          body: null,
-          error:
-            "Tolerance must be a finite number of zero or greater.",
-        };
-      }
-
-      if (sampleSize === null) {
-        return {
-          body: null,
-          error:
-            "Silhouette sample size must be between 2 and 1500.",
-        };
-      }
-
-      if (
-        silhouette &&
-        sampleSize < clusters
-      ) {
-        return {
-          body: null,
-          error:
-            "Silhouette sample size must be at least the number of clusters.",
-        };
-      }
-
-      return {
-        error: "",
-        body: {
-          dataset_id: dataset.id,
-          n_clusters: clusters,
-          features:
-            selectionMode === "explicit"
-              ? [...features].sort()
-              : null,
-          scaling,
-          missing_values: missingValues,
-          init,
-          max_iter: maxIter,
-          tolerance,
-          n_init: nInit,
-          random_state: seed,
-          include_silhouette: silhouette,
-          silhouette_sample_size: sampleSize,
-        },
-      };
-    },
-    [
-      dataset,
-      clustersInput,
-      maximumClusters,
-      selectionMode,
-      features,
-      scaling,
-      missingValues,
-      init,
-      maxIterations,
-      initializations,
-      randomSeed,
-      toleranceInput,
-      silhouette,
-      sampleSizeInput,
-    ]
+  const numericCandidates = availableColumns.filter(
+    (name) => !categoricalFeatures.includes(name)
   );
+
+  const categoricalCandidates = availableColumns.filter(
+    (name) => !features.includes(name)
+  );
+
+  /*
+   * Preflight validates the exact configuration that will be submitted.
+   * When numeric selection is explicit, categorical columns are included
+   * in the overall features list to satisfy the backend schema.
+   */
+
+  const configuration = (() => {
+    if (!dataset) {
+      return {
+        body: null,
+        error: "Choose a dataset.",
+      };
+    }
+
+    if (
+      dataset.row_count !== null &&
+      dataset.row_count < 2
+    ) {
+      return {
+        body: null,
+        error:
+          "This dataset needs at least two data rows.",
+      };
+    }
+
+    const clusters = integerField(
+      clustersInput,
+      2,
+      maximumClusters
+    );
+
+    if (clusters === null) {
+      return {
+        body: null,
+        error:
+          `Choose 2–${maximumClusters} clusters for this dataset.`,
+      };
+    }
+
+    if (selectionMode === "explicit") {
+      if (
+        features.length === 0 &&
+        categoricalFeatures.length === 0
+      ) {
+        return {
+          body: null,
+          error:
+            "Select at least one numeric or categorical feature.",
+        };
+      }
+
+      const selectedNames = [
+        ...features,
+        ...categoricalFeatures,
+      ];
+
+      if (
+        selectedNames.some(
+          (name) => !dataset.column_names.includes(name)
+        )
+      ) {
+        return {
+          body: null,
+          error:
+            "Selected columns no longer match this dataset.",
+        };
+      }
+    }
+
+    if (
+      categoricalFeatures.some(
+        (name) => !dataset.column_names.includes(name)
+      )
+    ) {
+      return {
+        body: null,
+        error:
+          "Selected categorical columns no longer match this dataset.",
+      };
+    }
+
+    if (
+      categoricalMissingToken.trim().length < 1 ||
+      categoricalMissingToken.trim().length > 100
+    ) {
+      return {
+        body: null,
+        error:
+          "Categorical missing-value token must contain 1–100 characters.",
+      };
+    }
+
+    const outlierFactor = Number(outlierFactorInput);
+
+    if (
+      outliers === "clip" &&
+      (
+        outlierFactorInput.trim() === "" ||
+        !Number.isFinite(outlierFactor) ||
+        outlierFactor <= 0
+      )
+    ) {
+      return {
+        body: null,
+        error:
+          "Outlier factor must be a finite number greater than zero.",
+      };
+    }
+
+    const maxIter = integerField(
+      maxIterations,
+      1,
+      1000
+    );
+
+    const nInit = integerField(
+      initializations,
+      1,
+      20
+    );
+
+    const seed = integerField(
+      randomSeed,
+      0,
+      4294967295
+    );
+
+    const sampleSize = integerField(
+      sampleSizeInput,
+      2,
+      1500
+    );
+
+    const tolerance = Number(toleranceInput);
+
+    if (maxIter === null) {
+      return {
+        body: null,
+        error:
+          "Maximum iterations must be between 1 and 1000.",
+      };
+    }
+
+    if (nInit === null) {
+      return {
+        body: null,
+        error:
+          "Initializations must be between 1 and 20.",
+      };
+    }
+
+    if (seed === null) {
+      return {
+        body: null,
+        error:
+          "Random seed must be an integer between 0 and 4294967295.",
+      };
+    }
+
+    if (
+      toleranceInput.trim() === "" ||
+      !Number.isFinite(tolerance) ||
+      tolerance < 0
+    ) {
+      return {
+        body: null,
+        error:
+          "Tolerance must be a finite number of zero or greater.",
+      };
+    }
+
+    if (sampleSize === null) {
+      return {
+        body: null,
+        error:
+          "Silhouette sample size must be between 2 and 1500.",
+      };
+    }
+
+    if (silhouette && sampleSize < clusters) {
+      return {
+        body: null,
+        error:
+          "Silhouette sample size must be at least the number of clusters.",
+      };
+    }
+
+    const combinedFeatures =
+      selectionMode === "explicit"
+        ? [...new Set([
+            ...features,
+            ...categoricalFeatures,
+          ])].sort()
+        : null;
+
+    return {
+      error: "",
+      body: {
+        dataset_id: dataset.id,
+        n_clusters: clusters,
+        features: combinedFeatures,
+        scaling,
+        missing_values: missingValues,
+        categorical_features:
+          categoricalFeatures.length > 0
+            ? [...categoricalFeatures].sort()
+            : null,
+        categorical_missing: categoricalMissing,
+        categorical_missing_token:
+          categoricalMissingToken.trim(),
+        duplicate_rows: duplicateRows,
+        outliers,
+        outlier_factor:
+          outliers === "clip" ? outlierFactor : 1.5,
+        constant_features: constantFeatures,
+        init,
+        max_iter: maxIter,
+        tolerance,
+        n_init: nInit,
+        random_state: seed,
+        include_silhouette: silhouette,
+        silhouette_sample_size: sampleSize,
+      },
+    };
+  })();
+
 
   const configurationKey = configuration.body
     ? JSON.stringify(configuration.body)
@@ -635,8 +702,10 @@ export default function ExperimentsPage() {
 
     setDatasetId(id);
     setFeatures([]);
+    setCategoricalFeatures([]);
     setSelectionMode("automatic");
     setSubmitError("");
+    setValidation(null);
   }
 
   function toggleFeature(name: string) {
@@ -644,10 +713,26 @@ export default function ExperimentsPage() {
 
     setFeatures((current) =>
       current.includes(name)
-        ? current.filter(
-            (item) => item !== name
-          )
+        ? current.filter((item) => item !== name)
         : [...current, name]
+    );
+
+    setCategoricalFeatures((current) =>
+      current.filter((item) => item !== name)
+    );
+  }
+
+  function toggleCategoricalFeature(name: string) {
+    if (locked) return;
+
+    setCategoricalFeatures((current) =>
+      current.includes(name)
+        ? current.filter((item) => item !== name)
+        : [...current, name]
+    );
+
+    setFeatures((current) =>
+      current.filter((item) => item !== name)
     );
   }
 
@@ -706,7 +791,7 @@ export default function ExperimentsPage() {
           key,
           status: "passed",
           message:
-            "Ownership and dataset metadata checks passed. CSV numeric values are checked when the job runs.",
+            "Ownership and dataset metadata checks passed. Feature types and CSV values are checked when the job runs.",
           rows: result.dataset_rows,
           scope: "metadata_only",
         });
@@ -813,12 +898,9 @@ export default function ExperimentsPage() {
           )
         );
 
-        // Run preflight again before another attempt.
         setValidation(null);
       }
     } catch {
-      // A lost connection does not prove that FastAPI
-      // failed to create the experiment.
       setUnconfirmed({
         message:
           "The request outcome is unknown. Check experiment history before creating another job.",
@@ -856,9 +938,7 @@ export default function ExperimentsPage() {
           className="caas-button caas-button-primary mt-6"
           onClick={() => {
             setLoadState("loading");
-            setRetryCount(
-              (count) => count + 1
-            );
+            setRetryCount((count) => count + 1);
           }}
         >
           Retry loading
@@ -880,9 +960,9 @@ export default function ExperimentsPage() {
           </h1>
 
           <p className="mt-3 max-w-[740px] text-[14px] leading-6 text-[#64748B]">
-            Choose one of your uploaded datasets, select features and
-            K-Means settings, validate the configuration, then submit
-            a real clustering job.
+            Choose one of your uploaded datasets, select numeric and
+            categorical features, configure preprocessing and K-Means,
+            validate the configuration, then submit a real clustering job.
           </p>
         </div>
 
@@ -963,10 +1043,7 @@ export default function ExperimentsPage() {
                       }
                     >
                       {datasets.map((item) => (
-                        <option
-                          key={item.id}
-                          value={item.id}
-                        >
+                        <option key={item.id} value={item.id}>
                           {item.original_filename} ·{" "}
                           {item.id.slice(0, 8)}
                         </option>
@@ -1024,91 +1101,85 @@ export default function ExperimentsPage() {
                     id="features-step"
                     number="02"
                     title="Select feature columns"
-                    subtitle="Column names come from CSV metadata; numeric types are checked when the job runs."
+                    subtitle="Choose numeric and categorical columns. Actual data types are verified during execution."
                   />
 
-                  <div className="p-5 sm:p-6">
-                    <p className="caas-label">
-                      Feature selection
-                    </p>
+                  <div className="space-y-6 p-5 sm:p-6">
+                    <div>
+                      <p className="caas-label">
+                        Numeric feature selection
+                      </p>
 
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label
-                        className={`flex cursor-pointer gap-3 rounded-lg border p-4 ${
-                          selectionMode === "automatic"
-                            ? "border-[#AABCFB] bg-[#F1F5FF]"
-                            : "border-[#E3E8EF]"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="feature-mode"
-                          checked={
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label
+                          className={`flex cursor-pointer gap-3 rounded-lg border p-4 ${
                             selectionMode === "automatic"
-                          }
-                          onChange={() =>
-                            setSelectionMode("automatic")
-                          }
-                          className="mt-1 accent-[#305BE8]"
-                        />
+                              ? "border-[#AABCFB] bg-[#F1F5FF]"
+                              : "border-[#E3E8EF]"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="feature-mode"
+                            checked={selectionMode === "automatic"}
+                            onChange={() =>
+                              setSelectionMode("automatic")
+                            }
+                            className="mt-1 accent-[#305BE8]"
+                          />
 
-                        <span>
-                          <span className="block text-[13px] font-semibold">
-                            Automatic
+                          <span>
+                            <span className="block text-[13px] font-semibold">
+                              Automatic
+                            </span>
+                            <span className="mt-1 block text-[11px] leading-5 text-[#6F7F95]">
+                              Let the worker find numeric columns.
+                            </span>
                           </span>
+                        </label>
 
-                          <span className="mt-1 block text-[11px] leading-5 text-[#6F7F95]">
-                            Let the worker find numeric columns.
-                          </span>
-                        </span>
-                      </label>
-
-                      <label
-                        className={`flex cursor-pointer gap-3 rounded-lg border p-4 ${
-                          selectionMode === "explicit"
-                            ? "border-[#AABCFB] bg-[#F1F5FF]"
-                            : "border-[#E3E8EF]"
-                        }`}
-                      >
-                        <input
-                          type="radio"
-                          name="feature-mode"
-                          checked={
+                        <label
+                          className={`flex cursor-pointer gap-3 rounded-lg border p-4 ${
                             selectionMode === "explicit"
-                          }
-                          onChange={() =>
-                            setSelectionMode("explicit")
-                          }
-                          className="mt-1 accent-[#305BE8]"
-                        />
+                              ? "border-[#AABCFB] bg-[#F1F5FF]"
+                              : "border-[#E3E8EF]"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="feature-mode"
+                            checked={selectionMode === "explicit"}
+                            onChange={() =>
+                              setSelectionMode("explicit")
+                            }
+                            className="mt-1 accent-[#305BE8]"
+                          />
 
-                        <span>
-                          <span className="block text-[13px] font-semibold">
-                            Choose columns
+                          <span>
+                            <span className="block text-[13px] font-semibold">
+                              Choose columns
+                            </span>
+                            <span className="mt-1 block text-[11px] leading-5 text-[#6F7F95]">
+                              Select numeric columns manually.
+                            </span>
                           </span>
+                        </label>
+                      </div>
 
-                          <span className="mt-1 block text-[11px] leading-5 text-[#6F7F95]">
-                            Select columns you expect to be numeric.
-                          </span>
-                        </span>
-                      </label>
-                    </div>
-
-                    {selectionMode === "explicit" && (
-                      <div className="mt-4 rounded-lg border border-[#E3E8EF] p-4">
-                        <p className="mb-3 text-[12px] font-semibold text-[#42536D]">
-                          Available columns (
-                          {dataset?.column_names.length ?? 0})
-                        </p>
-
-                        {!dataset?.column_names.length ? (
-                          <p className="text-[12px] text-[#718097]">
-                            Column metadata is unavailable for this dataset.
+                      {selectionMode === "explicit" && (
+                        <div className="mt-4 rounded-lg border border-[#E3E8EF] p-4">
+                          <p className="mb-3 text-[12px] font-semibold text-[#42536D]">
+                            Numeric candidates (
+                            {numericCandidates.length})
                           </p>
-                        ) : (
-                          <div className="grid gap-3 sm:grid-cols-2">
-                            {dataset.column_names.map(
-                              (name, index) => (
+
+                          {numericCandidates.length === 0 ? (
+                            <p className="text-[12px] text-[#718097]">
+                              No unselected columns are available here.
+                            </p>
+                          ) : (
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              {numericCandidates.map((name, index) => (
                                 <label
                                   key={`${name}-${index}`}
                                   className="flex min-w-0 items-center gap-2 text-[13px] text-[#34445B]"
@@ -1116,30 +1187,76 @@ export default function ExperimentsPage() {
                                   <input
                                     type="checkbox"
                                     checked={features.includes(name)}
-                                    onChange={() =>
-                                      toggleFeature(name)
-                                    }
+                                    onChange={() => toggleFeature(name)}
                                     className="h-4 w-4 accent-[#305BE8]"
                                   />
-
                                   <span className="break-all">
                                     {name}
                                   </span>
                                 </label>
-                              )
-                            )}
-                          </div>
-                        )}
+                              ))}
+                            </div>
+                          )}
 
-                        <p className="mt-3 text-[11px] text-[#8290A4]">
-                          {features.length} selected · Select at least one
+                          <p className="mt-3 text-[11px] text-[#8290A4]">
+                            {features.length} numeric columns selected.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-[#E6EBF2] pt-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="caas-label">
+                          Categorical features
                         </p>
+                        <span className="text-[11px] text-[#8290A4]">
+                          Optional · {categoricalFeatures.length} selected
+                        </span>
                       </div>
-                    )}
+
+                      <p className="mb-3 text-[11px] leading-5 text-[#718097]">
+                        Select columns containing categories or text labels.
+                        They will be encoded before clustering.
+                      </p>
+
+                      {categoricalCandidates.length === 0 ? (
+                        <p className="rounded-lg border border-[#E3E8EF] p-4 text-[12px] text-[#718097]">
+                          All available columns are already selected in
+                          another feature group.
+                        </p>
+                      ) : (
+                        <div className="grid gap-3 rounded-lg border border-[#E3E8EF] p-4 sm:grid-cols-2">
+                          {categoricalCandidates.map((name, index) => (
+                            <label
+                              key={`${name}-${index}`}
+                              className="flex min-w-0 items-center gap-2 text-[13px] text-[#34445B]"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={categoricalFeatures.includes(name)}
+                                onChange={() =>
+                                  toggleCategoricalFeature(name)
+                                }
+                                className="h-4 w-4 accent-[#305BE8]"
+                              />
+                              <span className="break-all">
+                                {name}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="mt-3 text-[11px] text-[#8290A4]">
+                        Categorical features are included in the selected
+                        feature set automatically.
+                      </p>
+                    </div>
                   </div>
                 </section>
 
-                {/* K-Means settings */}
+                {/* K-Means and preprocessing */}
                 <section
                   className="caas-card overflow-hidden"
                   aria-labelledby="settings-step"
@@ -1148,49 +1265,41 @@ export default function ExperimentsPage() {
                     id="settings-step"
                     number="03"
                     title="K-Means settings"
-                    subtitle="Start with the defaults, or customize preprocessing and training."
+                    subtitle="Configure preprocessing, data cleaning and training."
                   />
 
                   <div className="grid gap-5 p-5 sm:grid-cols-2 sm:p-6">
-                    <div>
-                      <NumberInput
-                        label="Number of clusters (K)"
-                        value={clustersInput}
-                        onChange={setClustersInput}
-                        min={2}
-                        max={maximumClusters}
-                        disabled={locked}
-                        hint={`From 2 to ${maximumClusters} for the selected dataset.`}
-                      />
-                    </div>
+                    <NumberInput
+                      label="Number of clusters (K)"
+                      value={clustersInput}
+                      onChange={setClustersInput}
+                      min={2}
+                      max={maximumClusters}
+                      disabled={locked}
+                      hint={`From 2 to ${maximumClusters} for the selected dataset.`}
+                    />
 
                     <label className="block">
                       <span className="caas-label">
                         Feature scaling
                       </span>
-
                       <select
                         value={scaling}
                         onChange={(event) =>
-                          setScaling(
-                            event.target.value as Scaling
-                          )
+                          setScaling(event.target.value as Scaling)
                         }
                         className="caas-input"
                       >
                         <option value="standardize">
                           Standardize (recommended)
                         </option>
-
                         <option value="minmax">
                           Min-max (0 to 1)
                         </option>
-
                         <option value="none">
                           No scaling
                         </option>
                       </select>
-
                       <span className="mt-1.5 block text-[11px] text-[#8090A5]">
                         Useful when numeric features have different units.
                       </span>
@@ -1198,9 +1307,8 @@ export default function ExperimentsPage() {
 
                     <label className="block">
                       <span className="caas-label">
-                        Missing values
+                        Numeric missing values
                       </span>
-
                       <select
                         value={missingValues}
                         onChange={(event) =>
@@ -1213,15 +1321,12 @@ export default function ExperimentsPage() {
                         <option value="median">
                           Fill with median (recommended)
                         </option>
-
                         <option value="mean">
                           Fill with mean
                         </option>
-
                         <option value="zero">
                           Fill with zero
                         </option>
-
                         <option value="error">
                           Reject missing values
                         </option>
@@ -1230,9 +1335,141 @@ export default function ExperimentsPage() {
 
                     <label className="block">
                       <span className="caas-label">
+                        Categorical missing values
+                      </span>
+                      <select
+                        value={categoricalMissing}
+                        onChange={(event) =>
+                          setCategoricalMissing(
+                            event.target.value as CategoricalMissing
+                          )
+                        }
+                        className="caas-input"
+                      >
+                        <option value="most_frequent">
+                          Fill with most frequent
+                        </option>
+                        <option value="constant">
+                          Fill with a constant token
+                        </option>
+                        <option value="error">
+                          Reject missing values
+                        </option>
+                      </select>
+                    </label>
+
+                    {categoricalMissing === "constant" && (
+                      <label className="block sm:col-span-2">
+                        <span className="caas-label">
+                          Categorical missing-value token
+                        </span>
+                        <input
+                          type="text"
+                          value={categoricalMissingToken}
+                          onChange={(event) =>
+                            setCategoricalMissingToken(
+                              event.target.value
+                            )
+                          }
+                          maxLength={100}
+                          className="caas-input"
+                          placeholder="__MISSING__"
+                        />
+                        <span className="mt-1.5 block text-[11px] text-[#8090A5]">
+                          1–100 characters. Used when a categorical value is
+                          missing.
+                        </span>
+                      </label>
+                    )}
+
+                    <label className="block">
+                      <span className="caas-label">
+                        Duplicate rows
+                      </span>
+                      <select
+                        value={duplicateRows}
+                        onChange={(event) =>
+                          setDuplicateRows(
+                            event.target.value as DuplicateRows
+                          )
+                        }
+                        className="caas-input"
+                      >
+                        <option value="keep">
+                          Keep duplicate rows
+                        </option>
+                        <option value="error">
+                          Reject datasets with duplicates
+                        </option>
+                      </select>
+                    </label>
+
+                    <label className="block">
+                      <span className="caas-label">
+                        Outlier handling
+                      </span>
+                      <select
+                        value={outliers}
+                        onChange={(event) =>
+                          setOutliers(
+                            event.target.value as OutlierMethod
+                          )
+                        }
+                        className="caas-input"
+                      >
+                        <option value="none">
+                          No outlier handling
+                        </option>
+                        <option value="clip">
+                          Clip outliers using IQR
+                        </option>
+                        <option value="error">
+                          Reject datasets with outliers
+                        </option>
+                      </select>
+                    </label>
+
+                    {outliers === "clip" && (
+                      <NumberInput
+                        label="Outlier IQR factor"
+                        value={outlierFactorInput}
+                        onChange={setOutlierFactorInput}
+                        min={0.000001}
+                        step="any"
+                        disabled={locked}
+                        hint="Must be greater than zero. Default: 1.5."
+                      />
+                    )}
+
+                    <label className="block">
+                      <span className="caas-label">
+                        Constant features
+                      </span>
+                      <select
+                        value={constantFeatures}
+                        onChange={(event) =>
+                          setConstantFeatures(
+                            event.target.value as ConstantFeatures
+                          )
+                        }
+                        className="caas-input"
+                      >
+                        <option value="keep">
+                          Keep constant features
+                        </option>
+                        <option value="drop">
+                          Drop constant features
+                        </option>
+                        <option value="error">
+                          Reject constant features
+                        </option>
+                      </select>
+                    </label>
+
+                    <label className="block">
+                      <span className="caas-label">
                         Initialization
                       </span>
-
                       <select
                         value={init}
                         onChange={(event) =>
@@ -1245,7 +1482,6 @@ export default function ExperimentsPage() {
                         <option value="kmeans++">
                           K-Means++ (recommended)
                         </option>
-
                         <option value="random">
                           Random
                         </option>
@@ -1309,7 +1545,6 @@ export default function ExperimentsPage() {
                           <span className="block text-[13px] font-semibold">
                             Calculate silhouette score
                           </span>
-
                           <span className="mt-1 block text-[11px] leading-5 text-[#7B8A9F]">
                             Adds a cluster-separation metric when feasible.
                           </span>
@@ -1351,18 +1586,12 @@ export default function ExperimentsPage() {
 
                   <dl className="mt-5 space-y-3 border-y border-[#E5EAF1] py-4 text-[12px]">
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#76869A]">
-                        Algorithm
-                      </dt>
-                      <dd className="font-semibold">
-                        Custom K-Means
-                      </dd>
+                      <dt className="text-[#76869A]">Algorithm</dt>
+                      <dd className="font-semibold">Custom K-Means</dd>
                     </div>
 
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#76869A]">
-                        Dataset
-                      </dt>
+                      <dt className="text-[#76869A]">Dataset</dt>
                       <dd
                         className="max-w-[145px] truncate text-right font-semibold"
                         title={dataset?.original_filename}
@@ -1372,31 +1601,47 @@ export default function ExperimentsPage() {
                     </div>
 
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#76869A]">
-                        Clusters
-                      </dt>
+                      <dt className="text-[#76869A]">Clusters</dt>
                       <dd className="font-semibold">
                         {configuration.body?.n_clusters ?? "—"}
                       </dd>
                     </div>
 
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#76869A]">
-                        Features
-                      </dt>
+                      <dt className="text-[#76869A]">Numeric features</dt>
                       <dd className="text-right font-semibold">
                         {selectionMode === "automatic"
                           ? "Auto numeric"
-                          : `${features.length} selected`}
+                          : features.length}
                       </dd>
                     </div>
 
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[#76869A]">
-                        Scaling
-                      </dt>
+                      <dt className="text-[#76869A]">Categorical features</dt>
+                      <dd className="text-right font-semibold">
+                        {categoricalFeatures.length}
+                      </dd>
+                    </div>
+
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#76869A]">Scaling</dt>
+                      <dd className="font-semibold">{scaling}</dd>
+                    </div>
+
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#76869A]">Outliers</dt>
+                      <dd className="font-semibold">{outliers}</dd>
+                    </div>
+
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#76869A]">Duplicates</dt>
+                      <dd className="font-semibold">{duplicateRows}</dd>
+                    </div>
+
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[#76869A]">Constant features</dt>
                       <dd className="font-semibold">
-                        {scaling}
+                        {constantFeatures}
                       </dd>
                     </div>
                   </dl>
@@ -1429,19 +1674,17 @@ export default function ExperimentsPage() {
                             ? "Preflight failed"
                             : "Validating…"}
                       </p>
-
                       <p className="mt-1">
                         {currentValidation.message}
                       </p>
                     </div>
                   )}
 
-                  {!currentValidation &&
-                    !configuration.error && (
-                      <p className="mt-4 rounded-lg bg-[#F4F6FA] px-3 py-3 text-[12px] text-[#61718A]">
-                        Not validated yet. Run preflight before creating a job.
-                      </p>
-                    )}
+                  {!currentValidation && !configuration.error && (
+                    <p className="mt-4 rounded-lg bg-[#F4F6FA] px-3 py-3 text-[12px] text-[#61718A]">
+                      Not validated yet. Run preflight before creating a job.
+                    </p>
+                  )}
 
                   {submitError && (
                     <p
@@ -1456,9 +1699,7 @@ export default function ExperimentsPage() {
                     <div className="mt-5 space-y-3">
                       <button
                         type="button"
-                        onClick={() =>
-                          void runPreflight()
-                        }
+                        onClick={() => void runPreflight()}
                         disabled={
                           !configuration.body ||
                           locked ||
@@ -1503,31 +1744,20 @@ export default function ExperimentsPage() {
 
                   <ol className="mt-3 space-y-3 text-[12px] leading-5 text-[#61718C]">
                     <li>
-                      <span className="font-bold text-[#305BE8]">
-                        1.
-                      </span>{" "}
-                      Select dataset &amp; features
+                      <span className="font-bold text-[#305BE8]">1.</span>{" "}
+                      Select dataset and features
                     </li>
-
                     <li>
-                      <span className="font-bold text-[#305BE8]">
-                        2.
-                      </span>{" "}
+                      <span className="font-bold text-[#305BE8]">2.</span>{" "}
+                      Configure preprocessing and K-Means
+                    </li>
+                    <li>
+                      <span className="font-bold text-[#305BE8]">3.</span>{" "}
                       Validate stored metadata
                     </li>
-
                     <li>
-                      <span className="font-bold text-[#305BE8]">
-                        3.
-                      </span>{" "}
-                      Submit K-Means to Redis/RQ
-                    </li>
-
-                    <li>
-                      <span className="font-bold text-[#305BE8]">
-                        4.
-                      </span>{" "}
-                      Track job status on the live tracker
+                      <span className="font-bold text-[#305BE8]">4.</span>{" "}
+                      Submit to Redis/RQ and track the job
                     </li>
                   </ol>
                 </div>
@@ -1535,7 +1765,7 @@ export default function ExperimentsPage() {
             </div>
           </fieldset>
 
-          {/* Success — direct link to File 70 */}
+          {/* Successful submission */}
           {receipt && (
             <section
               role="status"
@@ -1551,25 +1781,20 @@ export default function ExperimentsPage() {
               </h2>
 
               <p className="mt-2 text-[13px] leading-6 text-[#487366]">
-                FastAPI accepted your experiment (HTTP 202).
-                Choose Track job to check its current state;
-                it may be queued, running, or already completed.
+                FastAPI accepted your experiment (HTTP 202). Choose Track
+                job to check its current state; it may be queued, running,
+                or already completed.
               </p>
 
               <dl className="mt-4 space-y-2 text-[12px] text-[#385F55]">
                 <div>
-                  <dt className="font-semibold">
-                    Experiment ID
-                  </dt>
+                  <dt className="font-semibold">Experiment ID</dt>
                   <dd className="mt-1 break-all font-mono">
                     {receipt.experiment_id}
                   </dd>
                 </div>
-
                 <div>
-                  <dt className="font-semibold">
-                    Job ID
-                  </dt>
+                  <dt className="font-semibold">Job ID</dt>
                   <dd className="mt-1 break-all font-mono">
                     {receipt.job_id}
                   </dd>
@@ -1605,7 +1830,7 @@ export default function ExperimentsPage() {
             </section>
           )}
 
-          {/* Unconfirmed submission — do not automatically retry */}
+          {/* Ambiguous submission — never retry automatically */}
           {unconfirmed && (
             <section
               role="alert"
@@ -1620,9 +1845,8 @@ export default function ExperimentsPage() {
               </p>
 
               <p className="mt-2 text-[12px] leading-5">
-                Do not immediately submit again: the experiment may
-                already exist. Check recent experiment history on the
-                dashboard first.
+                Do not immediately submit again: the experiment may already
+                exist. Check recent experiment history on the dashboard first.
               </p>
 
               {unconfirmed.experiment_id && (
