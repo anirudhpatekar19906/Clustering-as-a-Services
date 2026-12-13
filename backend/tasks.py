@@ -1,3 +1,4 @@
+
 """RQ clustering task with permanent results and PostgreSQL job lifecycle.
 
 File 42: keep the three task arguments and the File 38 CSV integrity checks.
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import tempfile
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -59,6 +61,7 @@ def _file_digest(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+
 def process_dataset_file(
     csv_path: Path,
     request: ExperimentCreateRequest,
@@ -68,24 +71,67 @@ def process_dataset_file(
     expected_size: int,
     expected_sha256: str,
 ) -> dict[str, Any]:
-    """Verify an uploaded CSV, then return a validated clustering result."""
+    """Verify an uploaded CSV snapshot, then return a validated clustering result.
+
+    The source file is opened once and copied in bounded chunks into a private
+    temporary file while its size and digest are calculated. Pandas parses only
+    that verified snapshot, never a second read of the mutable source path.
+    """
     path = Path(csv_path)
-    actual_size, actual_hash = _file_digest(path)
-    if actual_size != expected_size or actual_hash != expected_sha256:
-        raise ValueError("Stored CSV differs from its registered upload")
+    settings = get_settings()
+    maximum_size = settings.max_upload_size_bytes
+
+    if (
+        expected_size < 0
+        or expected_size > maximum_size
+    ):
+        raise ValueError("Stored CSV exceeds the configured upload limit")
 
     if expected_rows < 2 or request.n_clusters > expected_rows:
         raise ValueError("Invalid cluster count for this dataset")
 
-    try:
-        frame = pd.read_csv(
-            path,
-            encoding="utf-8-sig",
-            low_memory=False,
-            on_bad_lines="error",
-        )
-    except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeError) as exc:
-        raise ValueError("Stored CSV cannot be parsed") from exc
+    digest = hashlib.sha256()
+    actual_size = 0
+
+    with tempfile.TemporaryFile(mode="w+b") as snapshot:
+        with path.open("rb") as source:
+            while chunk := source.read(READ_CHUNK_SIZE):
+                actual_size += len(chunk)
+
+                if (
+                    actual_size > expected_size
+                    or actual_size > maximum_size
+                ):
+                    raise ValueError(
+                        "Stored CSV differs from its registered upload"
+                    )
+
+                snapshot.write(chunk)
+                digest.update(chunk)
+
+        if (
+            actual_size != expected_size
+            or digest.hexdigest() != expected_sha256
+        ):
+            raise ValueError(
+                "Stored CSV differs from its registered upload"
+            )
+
+        snapshot.seek(0)
+
+        try:
+            frame = pd.read_csv(
+                snapshot,
+                encoding="utf-8-sig",
+                low_memory=False,
+                on_bad_lines="error",
+            )
+        except (
+            pd.errors.ParserError,
+            pd.errors.EmptyDataError,
+            UnicodeError,
+        ) as exc:
+            raise ValueError("Stored CSV cannot be parsed") from exc
 
     if list(frame.columns) != expected_columns:
         raise ValueError("Stored CSV columns differ from its metadata")
