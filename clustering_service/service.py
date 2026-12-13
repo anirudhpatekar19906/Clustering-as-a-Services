@@ -1,4 +1,5 @@
-"""Orchestrate numeric preprocessing, custom K-Means, and evaluation.
+
+"""Orchestrate preprocessing, custom K-Means, and evaluation.
 
 This module operates on in-memory pandas DataFrames. File access,
 authentication, database persistence, and background jobs belong to the
@@ -19,8 +20,12 @@ from numpy.typing import NDArray
 from clustering_service.kmeans import KMeansFromScratch
 from clustering_service.metrics import ClusteringMetrics, evaluate_clustering
 from clustering_service.preprocessing import (
+    CategoricalMissingMethod,
+    ConstantFeatureMethod,
+    DuplicateMethod,
     MissingMethod,
     NumericPreprocessor,
+    OutlierMethod,
     PreprocessingConfig,
     ScaleMethod,
 )
@@ -36,11 +41,26 @@ class ClusteringConfig:
     features: Sequence[str] | None = None
     scaling: ScaleMethod = "standardize"
     missing_values: MissingMethod = "median"
+
+    # Categorical preprocessing.
+    categorical_features: Sequence[str] | None = None
+    categorical_missing: CategoricalMissingMethod = "most_frequent"
+    categorical_missing_token: str = "__MISSING__"
+
+    # Data cleaning.
+    duplicate_rows: DuplicateMethod = "keep"
+    outliers: OutlierMethod = "none"
+    outlier_factor: float = 1.5
+    constant_features: ConstantFeatureMethod = "keep"
+
+    # K-Means configuration.
     init: Literal["kmeans++", "random"] = "kmeans++"
     max_iter: int = 300
     tolerance: float = 1e-4
     n_init: int = 3
     random_state: int = 42
+
+    # Evaluation configuration.
     include_silhouette: bool = True
     silhouette_sample_size: int = 1500
 
@@ -49,8 +69,13 @@ class ClusteringConfig:
 class ClusteringResult:
     """Completed run, with arrays for workers and JSON-ready summary data.
 
-    centroids are in original feature units; scaled_centroids are in the
-    transformed feature space where K-Means and SSE are calculated.
+    centroids are in the original transformed-feature units before scaling.
+    For one-hot encoded categorical features, centroid values represent
+    category proportions within each cluster.
+
+    scaled_centroids are in the transformed feature space where K-Means
+    and SSE are calculated.
+
     Labels preserve the order of the input DataFrame rows.
     """
 
@@ -83,8 +108,10 @@ class ClusteringResult:
             "converged": self.converged,
             "processing_time_ms": self.processing_time_ms,
         }
+
         if include_labels:
             summary["labels"] = self.labels.tolist()
+
         return summary
 
 
@@ -101,7 +128,7 @@ def run_clustering(
     if not isinstance(config, ClusteringConfig):
         raise TypeError("config must be a ClusteringConfig instance")
 
-    # Validate K-Means options before doing potentially expensive preparation.
+    # Validate K-Means options before potentially expensive preparation.
     model = KMeansFromScratch(
         n_clusters=config.n_clusters,
         init=config.init,
@@ -110,19 +137,30 @@ def run_clustering(
         n_init=config.n_init,
         random_state=config.random_state,
     )
+
     if model.n_clusters < 2:
         raise ValueError("at least two clusters are required for an experiment")
+
     if not isinstance(config.include_silhouette, bool):
         raise TypeError("include_silhouette must be a boolean")
 
     start = perf_counter()
+
     preprocessor = NumericPreprocessor(
         PreprocessingConfig(
             features=config.features,
             method=config.scaling,
             missing_values=config.missing_values,
+            categorical_features=config.categorical_features,
+            categorical_missing=config.categorical_missing,
+            categorical_missing_token=config.categorical_missing_token,
+            duplicate_rows=config.duplicate_rows,
+            outliers=config.outliers,
+            outlier_factor=config.outlier_factor,
+            constant_features=config.constant_features,
         )
     )
+
     matrix = preprocessor.fit_transform(dataset)
     model.fit(matrix)
 
@@ -142,14 +180,18 @@ def run_clustering(
         random_state=config.random_state,
     )
 
-    # Undo min-max/standard scaling for meaningful displayed centroid values.
+    # Undo scaling for interpretable centroid values.
+    # For one-hot columns, these values are category proportions.
     centroids = (
-        model.centroids_ * preprocessor.scales_ + preprocessor.offsets_
+        model.centroids_ * preprocessor.scales_
+        + preprocessor.offsets_
     )
+
     if not np.isfinite(centroids).all():
         raise ValueError("original-scale centroids overflowed")
 
     elapsed_ms = (perf_counter() - start) * 1000.0
+
     return ClusteringResult(
         labels=model.labels_.copy(),
         centroids=centroids.copy(),

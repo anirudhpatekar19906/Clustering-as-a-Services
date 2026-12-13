@@ -1,3 +1,4 @@
+
 """API liveness, readiness, middleware, and CORS tests."""
 
 import logging
@@ -74,10 +75,11 @@ def test_health_endpoint_does_not_require_external_services(
 
 
 def test_readiness_returns_200_when_dependencies_are_healthy(
-    client,
     monkeypatch,
 ):
     """Readiness succeeds when both PostgreSQL and Redis respond."""
+    settings = Settings(_env_file=None)
+    application = main.create_app(settings)
 
     monkeypatch.setattr(
         main,
@@ -86,7 +88,7 @@ def test_readiness_returns_200_when_dependencies_are_healthy(
     )
 
     def fake_redis_connection(redis_url):
-        assert redis_url == main.get_settings().redis_url
+        assert redis_url == settings.redis_url
         return FakeRedis(ping_result=True)
 
     monkeypatch.setattr(
@@ -95,7 +97,8 @@ def test_readiness_returns_200_when_dependencies_are_healthy(
         fake_redis_connection,
     )
 
-    response = client.get("/api/v1/ready")
+    with TestClient(application) as test_client:
+        response = test_client.get("/api/v1/ready")
 
     assert response.status_code == 200
     assert response.json() == {
